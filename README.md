@@ -22,6 +22,8 @@ python3 scripts/init.py "$HOME/knowledge-vault" --verify
 
 规则更新直接写入本仓库的 `RULES.md`，Agent 在下次处理请求时重新读取。模板更新可按需合并到个人库。移动 Kit 后，把个人库 `AGENTS.md` 中的路径和客户端入口指令更新为新位置，再运行 `--verify`。
 
+新归档的文件名以归档日期 `YYYY-MM-DD` 开头。现场总结接记录 UUID，导入 Markdown 接原文件名。详情和摘要使用同一文件名。
+
 ## 在 Obsidian 中打开
 
 先完成初始化，再在 Obsidian 的仓库选择界面使用「打开文件夹作为仓库」，选择 `~/knowledge-vault` 或你指定的个人库目录。在 Obsidian 中打开 `AGENTS.md` 查看规则源位置，并确认能看到 `会话归档/` 下的 `摘要/` 和 `详情/`。之后各个 AI 都接到这个 Obsidian Vault，归档结果可以在 Obsidian 里直接查看。
