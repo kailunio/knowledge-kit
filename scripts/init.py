@@ -11,64 +11,18 @@ VAULT_MARKER = Path(".knowledge-base")
 VAULT_FORMAT = "knowledge-base v1\n"
 KIT_RULES = REPOSITORY / "RULES.md"
 VAULT_ENTRY = Path("AGENTS.md")
+SKILL_SOURCE = REPOSITORY / "skills/kk/SKILL.md"
+SKILL_MARKER = "<!-- Installed by Knowledge Kit -->"
 
-CHINESE = "chinese"
-CHINESE_FLAT = "chinese-flat"
-LEGACY = "legacy"
-
-# layout -> (directories, content directories)
-LAYOUTS = {
-    CHINESE: (
-        ("会话归档", "会话归档/详情", "会话归档/摘要", "模板"),
-        ("会话归档/详情", "会话归档/摘要"),
-    ),
-    CHINESE_FLAT: (
-        ("会话归档", "会话归档/摘要", "模板"),
-        ("会话归档", "会话归档/摘要"),
-    ),
-    LEGACY: (
-        ("conversation", "conversation/summary", "template"),
-        ("conversation", "conversation/summary"),
-    ),
-}
-
+CONTENT_DIRS = ("会话归档/详情", "会话归档/摘要")
+TEMPLATE_DIR = Path("模板")
+DIRECTORIES = ("会话归档", *CONTENT_DIRS, str(TEMPLATE_DIR))
 SOURCE_TEMPLATES = (
     Path("template/conversation.md"),
     Path("template/conversation-summary.md"),
     Path("template/conversation-import.md"),
 )
-
-
-def layout_directories(vault):
-    """Return (layout, directories, content directories) for this vault."""
-    chinese_names = LAYOUTS[CHINESE][0]
-    legacy_names = LAYOUTS[LEGACY][0]
-    has_chinese = any(
-        (vault / name).exists() or (vault / name).is_symlink() for name in chinese_names
-    )
-    has_legacy = any(
-        (vault / name).exists() or (vault / name).is_symlink() for name in legacy_names
-    )
-    if has_chinese and has_legacy:
-        raise ValueError("知识库同时存在中文和旧版英文目录，请先检查目录结构")
-    if has_legacy:
-        return (LEGACY, *LAYOUTS[LEGACY])
-
-    archive = vault / "会话归档"
-    if (
-        archive.is_dir()
-        and not archive.is_symlink()
-        and not (vault / "会话归档/详情").exists()
-    ):
-        rules = vault / "RULES.md"
-        old_rules = (
-            rules.is_file()
-            and not rules.is_symlink()
-            and "`会话归档/<UUID>.md`" in rules.read_text(encoding="utf-8")
-        )
-        if old_rules or any(archive.glob("*.md")):
-            return (CHINESE_FLAT, *LAYOUTS[CHINESE_FLAT])
-    return (CHINESE, *LAYOUTS[CHINESE])
+VAULT_FILES = (VAULT_ENTRY, *(TEMPLATE_DIR / source.name for source in SOURCE_TEMPLATES))
 
 
 def require_vault_marker(marker):
@@ -83,43 +37,85 @@ def create_file(path, content):
         output.write(content)
 
 
+def home_relative(path):
+    home = Path.home().resolve()
+    if path == home or home in path.parents:
+        return str(Path("~") / path.relative_to(home))
+    return str(path)
+
+
 def vault_entry(vault):
     return (
         "# 知识库入口\n\n"
-        f"每次处理知识库请求，直接重新读取 Knowledge Kit 的 `{KIT_RULES}`，按其中的规则执行。"
-        f"个人库位于 `{vault}`，在该目录查询和归档。"
+        f"每次处理知识库请求，直接重新读取 Knowledge Kit 的 `{home_relative(KIT_RULES)}`，按其中的规则执行。"
+        f"个人库位于 `{home_relative(vault)}`，在该目录查询和归档。"
         "如果规则源或个人库无法访问，报告具体阻塞。\n"
     )
 
 
-def check_entry_types(vault, directories, rule_files):
-    for name in directories:
+def check_entry_types(vault):
+    for name in DIRECTORIES:
         directory = vault / name
         if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
             raise ValueError(f"需要一个普通目录：{directory}")
 
-    for relative_path in rule_files:
+    for relative_path in VAULT_FILES:
         path = vault / relative_path
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"需要一个普通文件：{path}")
 
 
-def install_templates(vault, layout, template_files):
-    for source, relative_path in zip(SOURCE_TEMPLATES, template_files):
-        destination = vault / relative_path
+def install_templates(vault):
+    for source in SOURCE_TEMPLATES:
+        destination = vault / TEMPLATE_DIR / source.name
         if destination.exists():
             continue
         content = (REPOSITORY / source).read_text(encoding="utf-8")
-        if layout != CHINESE:
-            content = content.replace("](../详情/", "](../").replace(
-                "](../摘要/", "](摘要/"
-            )
-        if layout == LEGACY:
-            content = content.replace("](摘要/", "](summary/")
         create_file(destination, content)
 
 
-def initialize(vault, layout, directories, template_files):
+def install_skill(vault):
+    destination = Path.home() / ".agents/skills/kk/SKILL.md"
+    source = SKILL_SOURCE.read_text(encoding="utf-8")
+    content = source.replace("{{KIT_RULES}}", home_relative(KIT_RULES)).replace(
+        "{{VAULT}}", home_relative(vault)
+    )
+
+    if destination.parent.is_symlink() or destination.is_symlink():
+        raise ValueError(f"已有链接占用 kk Skill 路径：{destination}")
+    if destination.exists():
+        if not destination.is_file():
+            raise ValueError(f"需要一个普通文件：{destination}")
+        existing = destination.read_text(encoding="utf-8")
+        if existing == content:
+            return destination
+        if SKILL_MARKER not in existing.splitlines():
+            raise ValueError(f"已有其他 kk Skill：{destination}")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent, prefix=".install-") as temp_dir:
+        staged = Path(temp_dir) / "SKILL.md"
+        create_file(staged, content)
+        staged.replace(destination)
+    return destination
+
+
+def link_workbuddy_skill(skill_dir):
+    workbuddy_skills = Path.home() / ".workbuddy/skills"
+    if not workbuddy_skills.is_dir():
+        return
+
+    link = workbuddy_skills / "kk"
+    try:
+        link.symlink_to(skill_dir, target_is_directory=True)
+    except FileExistsError:
+        if not link.is_symlink() or link.resolve() != skill_dir.resolve():
+            print(f"已保留 WorkBuddy 中同名的 kk：{link}", file=sys.stderr)
+            return
+    print(f"WorkBuddy kk Skill 已链接：{link} -> {skill_dir}")
+
+
+def initialize(vault):
     vault.mkdir(parents=True, exist_ok=True)
     marker = vault / VAULT_MARKER
     if marker.exists() or marker.is_symlink():
@@ -129,29 +125,30 @@ def initialize(vault, layout, directories, template_files):
             raise ValueError(f"首次初始化需要空目录：{vault}")
         create_file(marker, VAULT_FORMAT)
 
-    check_entry_types(vault, directories, (VAULT_ENTRY, *template_files))
-    for name in directories:
+    check_entry_types(vault)
+    for name in DIRECTORIES:
         (vault / name).mkdir(exist_ok=True)
     if not (vault / VAULT_ENTRY).exists():
         create_file(vault / VAULT_ENTRY, vault_entry(vault))
-    install_templates(vault, layout, template_files)
+    install_templates(vault)
 
 
-def check_structure(vault, directories, rule_files):
+def check_structure(vault):
     require_vault_marker(vault / VAULT_MARKER)
-    check_entry_types(vault, directories, rule_files)
-    missing = [name for name in directories if not (vault / name).is_dir()]
-    missing.extend(str(path) for path in rule_files if not (vault / path).is_file())
+    check_entry_types(vault)
+    missing = [name for name in DIRECTORIES if not (vault / name).is_dir()]
+    missing.extend(str(path) for path in VAULT_FILES if not (vault / path).is_file())
     if missing:
         raise ValueError("缺少目录或文件：" + "、".join(missing))
     entry = vault / VAULT_ENTRY
-    if str(KIT_RULES) not in entry.read_text(encoding="utf-8"):
-        raise ValueError(f"请将 {entry} 中的规则源指向 {KIT_RULES}")
+    content = entry.read_text(encoding="utf-8")
+    if home_relative(KIT_RULES) not in content and str(KIT_RULES) not in content:
+        raise ValueError(f"请将 {entry} 中的规则源指向 {home_relative(KIT_RULES)}")
 
 
-def verify_writes(vault, content_dirs):
+def verify_writes(vault):
     content = "# 知识库写入回读验证\n"
-    for name in content_dirs:
+    for name in CONTENT_DIRS:
         with TemporaryDirectory(dir=vault / name, prefix=".verify-") as probe_dir:
             probe = Path(probe_dir) / "probe.md"
             probe.write_text(content, encoding="utf-8")
@@ -173,15 +170,16 @@ def main():
         if vault == REPOSITORY or REPOSITORY in vault.parents:
             raise ValueError("个人知识库目录必须位于搭建仓库之外")
         KIT_RULES.read_text(encoding="utf-8")
-        layout, directories, content_dirs = layout_directories(vault)
-        template_dir = Path(directories[-1])
-        template_files = tuple(template_dir / source.name for source in SOURCE_TEMPLATES)
         if not (args.check or args.verify):
-            initialize(vault, layout, directories, template_files)
-        check_structure(vault, directories, (VAULT_ENTRY, *template_files))
-        print(f"结构检查通过：{vault}（布局 {layout}）")
+            initialize(vault)
+        check_structure(vault)
+        print(f"结构检查通过：{vault}")
+        if not (args.check or args.verify):
+            skill = install_skill(vault)
+            print(f"kk Skill 已安装：{skill}")
+            link_workbuddy_skill(skill.parent)
         if args.verify:
-            verify_writes(vault, content_dirs)
+            verify_writes(vault)
     except (OSError, RuntimeError, ValueError) as error:
         print(f"知识库操作失败：{error}", file=sys.stderr)
         return 1
